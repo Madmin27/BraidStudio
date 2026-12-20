@@ -1,0 +1,14 @@
+# Quick preview (Bob) request socket. Installed by scripts/install-bob.sh.
+[Unit]
+Description=BraidStudio quick preview socket (Bob)
+
+[Socket]
+ListenStream=/run/braidstudio-bob.sock
+SocketUser=root
+SocketGroup=minn
+SocketMode=0660
+Accept=yes
+MaxConnections=2
+
+[Install]
+WantedBy=sockets.target

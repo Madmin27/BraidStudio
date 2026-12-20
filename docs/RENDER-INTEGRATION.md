@@ -132,3 +132,31 @@ its child process group and removes only a lock naming its own output path. Glob
 6/hour and 30/day (`PHOTO_MAX_PER_HOUR`, `PHOTO_MAX_PER_DAY`); `touch .photo-kapali`
 disables the feature without restart. Not changed (owner decision): the shared
 `gpu-kilit.sh` protocol is still non-atomic, the endpoint is still unauthenticated.
+
+## Quick preview (Bob) — 2026-12-20
+
+`POST /api/previews` takes the same recipe body as `/api/renders` and answers with one
+PNG (1200 x 440, about 8-10 s on this host) or a JSON error. One preview at a time
+(429 while busy), global cap `PREVIEW_MAX_PER_HOUR` (default 120), `touch .onizleme-kapali`
+switches it off without restart. Polyester only, like the Blender output.
+
+Path: `scripts/bob_preview.py` (display adapter over `braid_geometry.build_geometry`,
+no second braid engine) writes a scene script for Bob (https://github.com/bndrwe/bob,
+MIT): per carrier one dark envelope sheet plus 40 parallel tubes. `server.js` sends the
+script to the unix socket `/run/braidstudio-bob.sock`; systemd starts
+`braidstudio-bob@.service` per connection, which runs Bob and returns the PNG.
+
+What it is for: checking pattern and colour placement in seconds. What it is not: a
+material, sheen or fibre-texture reference. Measured on the 16-carrier proof recipe
+(close view): Blender live profile 89 s, Bob at 150 tubes/carrier 72 s and visibly
+coarser, Bob at 50 tubes 19 s. So Bob does not replace the Blender output; it is only
+used at the coarse setting.
+
+Trust boundary: Bob is a third-party prebuilt binary; its source language (Rattle) could
+not be built here, so the binary is not verified against its source. It is therefore not
+kept in this repository and never runs in the web process. `scripts/install-bob.sh`
+installs release v0.1.10 only if its SHA-256 matches the pinned value, and the unit runs
+it with DynamicUser, PrivateNetwork, ProtectSystem=strict, ProtectHome, no capabilities
+and `systemd-analyze security` exposure 0.4. Observed under strace before integration:
+reads only the given script, writes only the requested outputs, no network calls.
+Socket missing or refused -> 503 "not installed"; the rest of the app is unaffected.

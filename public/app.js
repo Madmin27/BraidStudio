@@ -1583,6 +1583,40 @@ async function outputAction(withPhoto) {
   } catch(error) { document.querySelector('#renderStatus').textContent = error.message; }
   finally { realisticButton.disabled = photoButton.disabled = false; }
 }
+// Quick preview: a coarse picture from the same recipe in seconds (server: /api/previews).
+// It never replaces or reuses the Blender job; the two results are shown side by side.
+const quickButton = document.querySelector('#quickPreview');
+let quickUrl = null;
+async function quickPreview() {
+  const status = document.querySelector('#quickStatus');
+  const result = document.querySelector('#quickResult');
+  quickButton.disabled = true;
+  document.querySelector('#quickBox').hidden = false;
+  const started = Date.now();
+  const tick = setInterval(() => { status.textContent = `Hızlı önizleme hesaplanıyor… ${Math.round((Date.now()-started)/1000)} sn`; }, 500);
+  try {
+    const payload = outputPayload();
+    renderAll(); // keep the WebGL view and its recipe summary in sync with this submission
+    status.textContent = 'Hızlı önizleme hesaplanıyor…';
+    let response;
+    for (let tries = 0; ; tries++) {
+      response = await fetch('/api/previews', {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
+      if (response.status !== 429 || tries >= 8) break;
+      await pause(3000); // another preview is running on the server
+    }
+    if (!response.ok) { const body = await response.json().catch(() => ({})); throw new Error(body.error || 'Hızlı önizleme üretilemedi.'); }
+    const blob = await response.blob();
+    if (quickUrl) URL.revokeObjectURL(quickUrl);
+    quickUrl = URL.createObjectURL(blob);
+    document.querySelector('#quickImage').src = quickUrl;
+    document.querySelector('#quickDownload').href = quickUrl;
+    result.hidden = false;
+    clearInterval(tick);
+    status.textContent = `${payload.carrierCount} kukla · ${payload.diameterMm} mm · ${payload.braidAngle}° · ${((Date.now()-started)/1000).toFixed(1)} sn'de hesaplandı.`;
+  } catch(error) { clearInterval(tick); result.hidden = true; status.textContent = error.message; }
+  finally { clearInterval(tick); quickButton.disabled = false; }
+}
+quickButton.addEventListener('click', quickPreview);
 realisticButton.addEventListener('click', () => outputAction(false));
 photoButton.addEventListener('click', () => outputAction(true));
 

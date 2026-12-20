@@ -1,0 +1,43 @@
+# One Bob quick-preview run per connection. Bob is a third-party prebuilt binary whose
+# source build we cannot reproduce, so it gets no network, no home, no devices and a
+# throwaway user; it only sees the script on the socket and returns a PNG on it.
+[Unit]
+Description=BraidStudio quick preview run (Bob, sandboxed)
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/local/lib/braidstudio/bob-preview-run.sh
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+DynamicUser=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateUsers=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+InaccessiblePaths=/root /srv /opt /var/www /var/lib -/mnt -/media
+Environment=TMPDIR=/tmp
+RuntimeMaxSec=90
+MemoryMax=6G
+TasksMax=128
+Nice=5

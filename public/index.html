@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>BraidStudio</title>
-    <link rel="stylesheet" href="/styles.css?v=20261125-photo">
+    <link rel="stylesheet" href="/styles.css?v=20261220-quick">
   </head>
   <body>
     <main class="app-shell">
@@ -117,6 +117,7 @@
             <div class="viewer-head">
               <h2>Halat çıktısı</h2>
               <div class="render-actions">
+                <button id="quickPreview" type="button">Hızlı önizleme · ≈10 sn</button>
                 <button id="renderRealistic" type="button">Blender çıktısı · ≈2 dk</button>
                 <button id="photoCreate" class="primary-action" type="button">Gerçek görüntü · GPU · ≈9 dk</button>
               </div>
@@ -133,6 +134,15 @@
                 <img id="photoCloseImage" alt="Yapay zekâ ile işlenmiş yakın plan halat görüntüsü">
                 <img id="photoImage" alt="Yapay zekâ ile işlenmiş tam halat görüntüsü">
                 <p>Yapay zekâ ile işlenmiştir. Örgü düzeni ve renk yerleşimi hesaplanan çıktıdan alınır; lif dokusu temsilidir, üretim numunesiyle karşılaştırın.</p>
+              </div>
+            </div>
+            <div id="quickBox" class="quick-box" hidden>
+              <h3>Hızlı önizleme</h3>
+              <p id="quickStatus" role="status"></p>
+              <div id="quickResult" hidden>
+                <a id="quickDownload" download="halat-onizleme.png">Önizlemeyi indir</a>
+                <img id="quickImage" alt="Seçili reçetenin kaba hızlı önizlemesi">
+                <p>Kaba önizlemedir: örgü deseni ve renk yerleşimini gösterir, lif dokusu ve parlaklık temsilî değildir. Karar için Blender çıktısını kullanın.</p>
               </div>
             </div>
             <div id="renderResult" hidden>
@@ -169,6 +179,6 @@
       </div>
     </div>
 
-  <script type="module" src="/app.js?v=20261125-photo2"></script>
+  <script type="module" src="/app.js?v=20261220-quick"></script>
   </body>
 </html>

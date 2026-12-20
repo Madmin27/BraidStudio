@@ -105,6 +105,21 @@ The single-engine restrictions below apply to this active production path.
 
 # BraidStudio Calisma Sozlesmesi
 
+## Etkin durum — 2026-12-20 hizli onizleme (Bob)
+
+- Kullanici (minn) karsilastirmayi gorup "hizli on izleme icin Bob kullanabiliriz" dedi.
+  Blender ciktisi ve "Gercek goruntu" degismedi; "Halat ciktisi" kartina ucuncu dugme
+  eklendi: "Hizli onizleme · ≈10 sn" (`POST /api/previews`, tek PNG).
+- Yol: `scripts/bob_preview.py` (ayni geometri cekirdegi; ikinci orgu motoru degil) ->
+  `/run/braidstudio-bob.sock` -> `braidstudio-bob@.service` (agsiz, gecici kullanici).
+  Kurulum/guncelleme: `scripts/install-bob.sh` (ikili depoda TUTULMAZ, SHA-256 sabit).
+- Olcum (16 kukla, yakin plan): Blender 89 sn; Bob 150 tup 72 sn ve daha kaba; Bob 50 tup
+  19 sn. Bob Blender'in yerini tutmaz, yalniz kaba ayarda kullanilir. Onizleme lif dokusu
+  ve parlaklik icin referans degildir; arayuz bunu yazar. Kullanici kabulu yok.
+- Bob ikilisi kaynagindan dogrulanamadi (Rattle derleyicisi yok): web surecinde ASLA
+  calistirma, yalniz sandbox servisinde. Kapatma: `touch .onizleme-kapali`.
+- Geri donus: `rollback/before-bob-preview-20261220`.
+
 ## Etkin durum — 2026-11-25 istege bagli GPU "Gercek goruntu"
 
 - Kullanici (minn) FLUX.2 lif dokusunu begendi ve dugme istedi. Blender ciktisi

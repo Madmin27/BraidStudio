@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
+import { createConnection } from "node:net";
 import { appendFile, mkdir, readFile, readdir, writeFile, rm, access, constants as fsConstants } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -427,7 +428,88 @@ async function handleRender(req,res) {
   } catch(error) {jsonResponse(res,error.statusCode||500,{error:error.statusCode?error.message:'Görüntü servisi kullanılamıyor.'});}
 }
 
+// ---- Quick preview (Bob) ----
+// A coarse pattern/colour check in seconds. scripts/bob_preview.py turns the shared geometry
+// into a Bob script; Bob itself (third-party prebuilt binary) only runs inside the sandboxed
+// braidstudio-bob socket service, never in this process. See docs/RENDER-INTEGRATION.md.
+const previewScript = join(rootDir, 'scripts/bob_preview.py');
+const bobSocket = process.env.BOB_SOCKET || '/run/braidstudio-bob.sock';
+const previewOffSwitch = join(rootDir, '.onizleme-kapali');   // touch to switch off, no restart
+const previewMaxPerHour = Number(process.env.PREVIEW_MAX_PER_HOUR || 120);   // global: client IPs are indistinguishable here
+const previewStarts = [];
+let activePreview = false;
+let previewAvgMs = 9000;
+
+function runPreviewScript(request) {
+  return new Promise((resolve, reject) => {
+    const child = spawn('python3', ['-B', previewScript], {cwd: rootDir, stdio: ['pipe','pipe','pipe']});
+    const chunks = []; let size = 0; let stderr = ''; let settled = false;
+    const finish = callback => { if (settled) return; settled = true; clearTimeout(timeout); callback(); };
+    const timeout = setTimeout(() => { child.kill('SIGKILL'); finish(() => reject(Object.assign(new Error('Önizleme sahnesi zamanında hazırlanamadı.'), {statusCode: 504}))); }, 30000);
+    child.stdout.on('data', chunk => {
+      size += chunk.length; chunks.push(chunk);
+      if (size > 32 * 1024 * 1024) { child.kill('SIGKILL'); finish(() => reject(Object.assign(new Error('Önizleme sahnesi çok büyük.'), {statusCode: 413}))); }
+    });
+    child.stderr.setEncoding('utf8'); child.stderr.on('data', chunk => { stderr += chunk; });
+    child.on('error', error => finish(() => reject(error)));
+    child.on('close', code => finish(() => code === 0 ? resolve(Buffer.concat(chunks))
+      : reject(Object.assign(new Error('preview_script_failed'), {details: stderr.slice(0, 500)}))));
+    child.stdin.on('error', () => {});
+    child.stdin.end(JSON.stringify(request));
+  });
+}
+
+function runBob(script) {
+  return new Promise((resolve, reject) => {
+    const socket = createConnection(bobSocket);
+    const chunks = []; let size = 0; let settled = false;
+    const finish = callback => { if (settled) return; settled = true; clearTimeout(timeout); socket.destroy(); callback(); };
+    const timeout = setTimeout(() => finish(() => reject(Object.assign(new Error('Hızlı önizleme zamanında bitmedi.'), {statusCode: 504}))), 80000);
+    socket.on('connect', () => socket.end(script));
+    socket.on('data', chunk => {
+      size += chunk.length; chunks.push(chunk);
+      if (size > 16 * 1024 * 1024) finish(() => reject(new Error('preview_output_too_large')));
+    });
+    socket.on('error', error => finish(() => reject(['ENOENT','ECONNREFUSED','EACCES'].includes(error.code)
+      ? Object.assign(new Error('Hızlı önizleme bu sunucuda kurulu değil.'), {statusCode: 503}) : error)));
+    socket.on('end', () => finish(() => {
+      const data = Buffer.concat(chunks);
+      if (data.length > 8 && data.subarray(0, 8).equals(Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]))) return resolve(data);
+      reject(Object.assign(new Error('preview_render_failed'), {details: data.subarray(0, 500).toString('utf8')}));
+    }));
+  });
+}
+
+async function handlePreview(req, res) {
+  if (req.method !== 'POST') return jsonResponse(res, 405, {error: 'method_not_allowed'});
+  if (activePreview) return jsonResponse(res, 429, {error: 'Bir hızlı önizleme hesaplanıyor. Birkaç saniye sonra yeniden deneyin.'});
+  activePreview = true;   // acquire before the first await
+  const startedAt = Date.now();
+  try {
+    try { await access(previewOffSwitch); return jsonResponse(res, 503, {error: 'Hızlı önizleme geçici olarak kapalı.'}); } catch {}
+    while (previewStarts.length && startedAt - previewStarts[0] > 3600000) previewStarts.shift();
+    if (previewStarts.length >= previewMaxPerHour) return jsonResponse(res, 429, {error: 'Saatlik hızlı önizleme sınırı doldu. Daha sonra yeniden deneyin.'});
+    const {payload, materialProfile} = await recipeAndMaterial(await readRequestJson(req));
+    if (payload.materialProfileId !== 'polyester_satin') throw Object.assign(new Error('Hızlı önizleme şu anda polyester için kullanılabilir.'), {statusCode: 400});
+    payload.mode = 'rope';
+    previewStarts.push(startedAt);
+    const script = await runPreviewScript({recipe: payload, material: materialProfile});
+    const png = await runBob(script);
+    const elapsedMs = Date.now() - startedAt;
+    previewAvgMs = Math.round(previewAvgMs * 0.7 + elapsedMs * 0.3);
+    void auditRuntime({event: 'quick_preview', ms: elapsedMs, carriers: payload.carrierCount, bytes: png.length});
+    res.writeHead(200, {'content-type': 'image/png', 'cache-control': 'no-store', 'x-preview-ms': String(elapsedMs), 'x-preview-eta-ms': String(previewAvgMs)});
+    return res.end(png);
+  } catch (error) {
+    if (!error.statusCode) console.error('quick_preview_failed', error.message, error.details || '');
+    return jsonResponse(res, error.statusCode || 500, {error: error.statusCode ? error.message : 'Hızlı önizleme üretilemedi.'});
+  } finally { activePreview = false; }
+}
+
 const server = createServer(async (req, res) => {
+  if (req.url?.split('?')[0] === '/api/previews') {
+    await handlePreview(req,res); return;
+  }
   if (req.url?.split('?')[0] === '/api/renders' || req.url?.startsWith('/api/renders/')) {
     await handleRender(req,res); return;
   }
