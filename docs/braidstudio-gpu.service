@@ -1,0 +1,15 @@
+[Unit]
+Description=BraidStudio GPU bitiris iscisi (istek geldikce calisir)
+
+[Service]
+Type=simple
+User=yerelai
+Group=yerelai
+Environment=HOME=/opt/yerel-ai
+ExecStart=/usr/bin/python3 -I /usr/local/lib/braidstudio/gpu_worker.py
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+TimeoutStopSec=30

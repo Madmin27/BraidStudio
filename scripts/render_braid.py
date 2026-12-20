@@ -42,6 +42,10 @@ def filament_mat(name,c):
     return m
 palette=list(dict.fromkeys(y['color'].lower() for y in g['yarns']))
 colors=[opt['referenceColors'].get(c,tuple(linear(int(c[i:i+2],16)/255) for i in (1,3,5))) for c in palette]
+# White pass: identical scene with every carrier in the white reference colour. It is the
+# colour-free input of the optional photo finish (scripts/photo_finish.py), never shown itself.
+WHITE_PASS=bool(request.get('whitePass'))
+if WHITE_PASS: colors=[(.86,.86,.83)]*len(palette)
 mats=[filament_mat('Filament '+c,color) for c,color in zip(palette,colors)]
 cores=[mat('Interior '+c,tuple(x*.25 for x in color),.9,0) for c,color in zip(palette,colors)]
 def aim(ob,pt): ob.rotation_euler=(Vector(pt)-ob.location).to_track_quat('-Z','Y').to_euler()
@@ -107,6 +111,7 @@ length=g['length']*scene_scale
 for name,width,target,res in [('rope.png',min(length*.88,90),(0,0,0),(1400,650)),('close.png',24,(-min(19,length*.22),0,7.6),(1100,850))]:
     cam.location=Vector(target)+Vector((0,-2,35)); aim(cam,target); camd.ortho_scale=width
     s.render.resolution_x=res[0]; s.render.resolution_y=res[1]; s.render.resolution_percentage=100
+    if WHITE_PASS: name=name.replace('.png','_white.png')
     s.render.filepath=str(OUT/name); started=time.time(); bpy.ops.render.render(write_still=True)
     stats.append(dict(file=name,seconds=time.time()-started))
-(OUT/'report.json').write_text(json.dumps(dict(recipe=recipe,profileVersion=opt['version'],geometrySha256=hashlib.sha256(CORE.read_bytes()).hexdigest(),carrierCount=g['carrierCount'],directions=g['directionCounts'],denoising=True,blender=bpy.app.version_string,assumedFilamentsPerEnd=opt['assumedFilamentsPerEnd'],filamentsPerCarrier=nfib,filamentLayers=layers,renders=stats,seconds=time.time()-t0),indent=2))
+(OUT/('report_white.json' if WHITE_PASS else 'report.json')).write_text(json.dumps(dict(recipe=recipe,profileVersion=opt['version'],geometrySha256=hashlib.sha256(CORE.read_bytes()).hexdigest(),carrierCount=g['carrierCount'],directions=g['directionCounts'],denoising=True,blender=bpy.app.version_string,assumedFilamentsPerEnd=opt['assumedFilamentsPerEnd'],filamentsPerCarrier=nfib,filamentLayers=layers,renders=stats,seconds=time.time()-t0),indent=2))

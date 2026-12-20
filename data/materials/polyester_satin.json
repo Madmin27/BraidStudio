@@ -86,7 +86,7 @@
     ],
     "fill": 0.38,
     "rim": 0.08,
-    "softbox": 0.2,
+    "softbox": 0,
     "softboxWidth": 16.0,
     "softboxHeight": 4.0,
     "softboxPosition": [

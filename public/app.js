@@ -1208,10 +1208,8 @@ function markSimulationDirty() {
   state.simulationDirty = true;
   refreshGenerateButton();
   if (!state.generating) ui.statusPill.textContent = "Değişiklikler hazır";
-  if (!document.querySelector('#renderRealistic').disabled) {
-    document.querySelector('#renderStatus').textContent = document.querySelector('#renderResult').hidden
-      ? 'Seçili reçeteden hesaplanır. İşlem birkaç dakika sürebilir.'
-      : 'Ayarlar değişti. Gösterilen çıktı aşağıdaki önceki reçeteye aittir; yenisini oluşturabilirsiniz.';
+  if (!document.querySelector('#renderRealistic').disabled && !document.querySelector('#renderResult').hidden) {
+    document.querySelector('#renderStatus').textContent = 'Ayarlar değişti. Gösterilen çıktı aşağıdaki önceki reçeteye aittir; yenisini oluşturabilirsiniz.';
   }
 }
 
@@ -1445,33 +1443,165 @@ renderAll();
 
 // Offline appearance output uses the same recipe function as the WebGL preview.
 const realisticButton = document.querySelector('#renderRealistic');
-realisticButton.addEventListener('click', async () => {
-  const status = document.querySelector('#renderStatus');
-  realisticButton.disabled = true;
+const photoButton = document.querySelector('#photoCreate');
+const outputStoreKey = 'braidstudio.output.v1';
+let currentRender = null; // {id, key, label}: Blender job and the recipe it belongs to
+const minutes = seconds => seconds >= 90 ? `${Math.round(seconds/60)} dk` : seconds >= 45 ? '1 dk' : 'bir dakikadan az';
+const clock = seconds => `${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')}`;
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+function rememberOutput(value) {
+  currentRender = value;
+  try { value ? localStorage.setItem(outputStoreKey, JSON.stringify(value)) : localStorage.removeItem(outputStoreKey); } catch {}
+}
+// Status polling survives short network drops (phone sleep, Wi-Fi change): the job keeps
+// running on the server, so only a long outage or a real server answer ends the wait.
+async function pollJob(id, onOffline) {
+  for (let misses = 0; ; misses++) {
+    try {
+      const response = await fetch(`/api/renders/${id}`);
+      const body = await response.json();
+      if (!response.ok) throw Object.assign(new Error(body.error), {final:true, status:response.status});
+      return body;
+    } catch(error) {
+      if (error.final) throw error;
+      if (misses >= 60) throw new Error('Sunucuya ulaşılamıyor. Bağlantınızı kontrol edip sayfayı yenileyin; iş sunucuda sürüyor olabilir.');
+      onOffline?.();
+      await pause(3000);
+    }
+  }
+}
+function showSteps(list, steps, activeKey) {
+  const activeIndex = steps.findIndex(([key]) => key === activeKey);
+  list.replaceChildren(...steps.map(([, text], index) => {
+    const item = document.createElement('li');
+    item.textContent = text;
+    item.className = index < activeIndex ? 'done' : index === activeIndex ? 'active' : '';
+    return item;
+  }));
+  list.hidden = false;
+}
+const renderStepList = [['scene','Örgü geometrisi ve lif sahnesi kuruluyor'],['rope','Tam halat görünümü çiziliyor'],['close','Yakın plan çiziliyor']];
+const photoStepList = [['wait','Sunucudaki diğer hesaplamanın bitmesi bekleniyor'],['white','Renksiz geçiş hesaplanıyor (işlemci)'],['close','Yakın plan ekran kartında işleniyor'],['rope','Tam halat ekran kartında işleniyor']];
+function outputPayload() {
   const payload = geometryPayload(calculateBraid());
   payload.mode = 'rope';
+  return payload;
+}
+function showRenderResult(job) {
+  document.querySelector('#renderImage').src=job.image;
+  document.querySelector('#renderDownload').href=job.image;
+  document.querySelector('#renderClose').href=job.close;
+  document.querySelector('#renderResult').hidden=false;
+  document.querySelector('#renderStatus').textContent='Blender çıktısı hazır. Aşağıdaki reçeteye aittir; sonuçlar geçici olarak saklanır.';
+}
+// Follows a Blender job to its end; resolves with the finished job.
+async function followRender(id) {
+  const status = document.querySelector('#renderStatus');
+  const steps = document.querySelector('#renderSteps');
+  try {
+    let job = await pollJob(id);
+    while (job.status === 'rendering') {
+      showSteps(steps, renderStepList, job.phase || 'scene');
+      status.textContent = `Blender çıktısı hesaplanıyor… Geçen süre ${clock(job.elapsedSeconds || 0)} · tahmini kalan ${minutes(job.etaSeconds || 240)}. Ayar değişiklikleri sonraki çıktıya uygulanır.`;
+      await pause(2000);
+      job = await pollJob(id, () => { status.textContent = 'Bağlantı kesildi; yeniden deneniyor… İş sunucuda sürüyor.'; });
+    }
+    if (job.status !== 'complete') throw new Error(job.error || 'Çıktı hazırlanamadı.');
+    showRenderResult(job);
+    return job;
+  } finally { steps.hidden = true; }
+}
+// Starts the Blender output for the current recipe; waits its turn when the server is busy.
+async function startRender(payload) {
+  const status = document.querySelector('#renderStatus');
   renderAll(); // Keep preview and its recipe summary in sync with this submission.
   const label = `${payload.carrierCount} kukla · ${payload.diameterMm} mm · ${payload.braidAngle}° · ${payload.filamentCount} iplik × ${payload.denier}D`;
   document.querySelector('#renderResult').hidden = true;
+  document.querySelector('#photoBox').hidden = true;
   document.querySelector('#renderRecipe').textContent = label;
-  status.textContent = 'Görüntü hesaplanıyor… Ayar değişiklikleri sonraki çıktıya uygulanır.';
-  try {
-    let response = await fetch('/api/renders', {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
-    let job = await response.json();
-    if (!response.ok) throw new Error(job.error);
-    const id = job.id;
-    while (job.status === 'rendering') {
-      await new Promise(resolve => setTimeout(resolve,2000));
-      response = await fetch(`/api/renders/${id}`);
-      job = await response.json();
-      if (!response.ok) throw new Error(job.error);
+  status.textContent = 'Blender çıktısı başlatılıyor…';
+  for (let waited = 0; ; waited += 5) {
+    const response = await fetch('/api/renders', {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
+    const job = await response.json();
+    if (response.status === 429 && waited < 900) {
+      status.textContent = `Sunucu şu an başka bir çıktı hesaplıyor; sıranız bekleniyor (${clock(waited)}). Sayfayı kapatmayın.`;
+      await pause(5000);
+      continue;
     }
-    if (job.status !== 'complete') throw new Error(job.error || 'Çıktı hazırlanamadı.');
-    document.querySelector('#renderImage').src=job.image;
-    document.querySelector('#renderDownload').href=job.image;
-    document.querySelector('#renderClose').href=job.close;
-    document.querySelector('#renderResult').hidden=false;
-    status.textContent='Çıktı hazır. Yukarıdaki reçeteye aittir; sonuçlar geçici olarak saklanır.';
-  } catch(error) { status.textContent=error.message; }
-  finally {realisticButton.disabled=false;}
-});
+    if (!response.ok) throw new Error(job.error);
+    rememberOutput({id: job.id, key: JSON.stringify(payload), label});
+    return job.id;
+  }
+}
+// GPU photo finish of a finished Blender job; queued on the server.
+async function followPhoto(id, start) {
+  const status = document.querySelector('#photoStatus');
+  const steps = document.querySelector('#photoSteps');
+  document.querySelector('#photoBox').hidden = false;
+  document.querySelector('#photoResult').hidden = true;
+  status.textContent = 'Gerçek görüntü sıraya alınıyor…';
+  try {
+    let photo;
+    if (start) {
+      const response = await fetch(`/api/renders/${id}/photo`, {method:'POST'});
+      const body = await response.json();
+      if (response.status === 404) rememberOutput(null); // server restarted: next click renders again
+      if (!response.ok) throw new Error(body.error);
+      photo = body.photo;
+    } else photo = (await pollJob(id)).photo;
+    while (photo && ['queued','running'].includes(photo.status)) {
+      if (photo.status === 'queued') {
+        steps.hidden = true;
+        status.textContent = `Ekran kartı sırasında ${photo.position}. sıradasınız · tahmini ${minutes(photo.etaSeconds)} sonra hazır olur. Sayfayı kapatabilirsiniz; geri döndüğünüzde kaldığı yerden görünür.`;
+      } else {
+        showSteps(steps, photoStepList.filter(([key]) => key !== 'wait' || photo.phase === 'wait'), photo.phase === 'gpu' ? 'close' : photo.phase);
+        status.textContent = photo.gpuWaiting
+          ? `Ekran kartı şu an başka bir işte (ürün görseli ya da video); sırası bekleniyor. Geçen süre ${clock(photo.elapsedSeconds || 0)}. Bu bekleme önceden kestirilemez; sayfayı kapatıp sonra dönebilirsiniz.`
+          : `Gerçek görüntü işleniyor… Geçen süre ${clock(photo.elapsedSeconds || 0)} · tahmini kalan ${minutes(photo.etaSeconds)}. Sayfayı kapatabilirsiniz; geri döndüğünüzde kaldığı yerden görünür.`;
+      }
+      await pause(3000);
+      photo = (await pollJob(id, () => { status.textContent = 'Bağlantı kesildi; yeniden deneniyor… İş sunucuda sürüyor.'; })).photo;
+    }
+    if (!photo || photo.status !== 'complete') throw new Error(photo?.error || 'Gerçek görüntü hazırlanamadı.');
+    document.querySelector('#photoImage').src = photo.image;
+    document.querySelector('#photoCloseImage').src = photo.close;
+    document.querySelector('#photoDownload').href = photo.image;
+    document.querySelector('#photoClose').href = photo.close;
+    document.querySelector('#photoResult').hidden = false;
+    status.textContent = 'Gerçek görüntü hazır. Aşağıdaki Blender çıktısıyla aynı reçeteye aittir; sonuçlar geçici olarak saklanır.';
+  } catch(error) { status.textContent = error.message; }
+  finally { steps.hidden = true; }
+}
+async function outputAction(withPhoto) {
+  realisticButton.disabled = photoButton.disabled = true;
+  try {
+    const payload = outputPayload();
+    // Reuse the finished Blender job only when the recipe has not changed since.
+    let id = withPhoto && currentRender?.key === JSON.stringify(payload) && !document.querySelector('#renderResult').hidden ? currentRender.id : null;
+    if (!id) { id = await startRender(payload); await followRender(id); }
+    if (withPhoto) await followPhoto(id, true);
+  } catch(error) { document.querySelector('#renderStatus').textContent = error.message; }
+  finally { realisticButton.disabled = photoButton.disabled = false; }
+}
+realisticButton.addEventListener('click', () => outputAction(false));
+photoButton.addEventListener('click', () => outputAction(true));
+
+// After a reload, pick up the last job of this browser where it stands on the server.
+(async () => {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(outputStoreKey) || 'null'); } catch {}
+  if (!saved?.id || !/^[a-f0-9-]{36}$/.test(saved.id)) return;
+  realisticButton.disabled = photoButton.disabled = true;
+  try {
+    const response = await fetch(`/api/renders/${saved.id}`);
+    if (!response.ok) { rememberOutput(null); return; }
+    let job = await response.json();
+    currentRender = saved;
+    document.querySelector('#renderRecipe').textContent = saved.label || '';
+    if (job.status === 'rendering') job = await followRender(saved.id);
+    else if (job.status === 'complete') showRenderResult(job);
+    else { rememberOutput(null); return; }
+    if (job.photo && job.photo.status !== 'failed') await followPhoto(saved.id, false);
+  } catch(error) { document.querySelector('#renderStatus').textContent = error.message; }
+  finally { realisticButton.disabled = photoButton.disabled = false; }
+})();

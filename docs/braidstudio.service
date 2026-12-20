@@ -4,14 +4,23 @@ After=network.target
 
 [Service]
 Type=simple
+User=minn
+Group=minn
 WorkingDirectory=/root/projeler/BraidStudio
 Environment=NODE_ENV=production
-Environment=HOST=127.0.0.1
+Environment=HOST=0.0.0.0
 Environment=PORT=3017
+Environment=HOME=/var/lib/braidstudio
+Environment=BLENDER_BIN=/opt/blender-4.0.2-linux-x64/blender
 EnvironmentFile=-/root/projeler/BraidStudio/.env
 ExecStart=/usr/bin/node server.js
 Restart=always
 RestartSec=5
+StateDirectory=braidstudio
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/root/projeler/BraidStudio/.render-cache /root/projeler/BraidStudio/audit/runtime-files.jsonl /var/lib/braidstudio-gpu/is
 
 [Install]
 WantedBy=multi-user.target

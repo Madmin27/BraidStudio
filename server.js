@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
-import { appendFile, mkdir, readFile, readdir, writeFile, rm, access } from "node:fs/promises";
+import { appendFile, mkdir, readFile, readdir, writeFile, rm, access, constants as fsConstants } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -238,29 +238,128 @@ function publicAssetPath(requestUrl) {
 const renderJobs = new Map();
 let activeRender = null;
 const renderDir = join(rootDir, '.render-cache');
-await rm(renderDir,{recursive:true,force:true});
+await mkdir(renderDir,{recursive:true, mode:0o700});
+for (const name of await readdir(renderDir)) await rm(join(renderDir,name),{recursive:true,force:true});
 const blender = process.env.BLENDER_BIN || '/root/.cache/braid-render/blender-4.0.2-linux-x64/blender';
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+let renderAvgMs = 240000;   // moving averages for the time estimates shown to the user
+let photoAvgMs = 480000;
+const photoQueue = [];
+let photoActive = null;
+const photoScript = join(rootDir, 'scripts/photo_finish.py');
+const gpuWorkRoot = process.env.BRAID_GPU_WORK || '/var/lib/braidstudio-gpu';
+const gpuRequestDir = join(gpuWorkRoot, 'is');   // spool read by the GPU worker (scripts/gpu_worker.py)
+// The endpoint is public and client IPs are indistinguishable here, so the caps are global.
+// The card is shared with the product-image service; these keep anonymous use bounded.
+const photoMaxPerHour = Number(process.env.PHOTO_MAX_PER_HOUR || 6);
+const photoMaxPerDay = Number(process.env.PHOTO_MAX_PER_DAY || 30);
+const photoOffSwitch = join(rootDir, '.photo-kapali');   // touch this file to switch the feature off, no restart
+const photoStarts = [];
+// Requests left by a previous run: removing them makes the GPU worker cancel and clean up.
+try { for (const name of await readdir(gpuRequestDir)) await rm(join(gpuRequestDir,name),{recursive:true,force:true}); } catch {}
+
+function runBlender(job, requestName, onText = () => {}) {
+  return new Promise((resolve,reject) => {
+    const child = spawn(blender, ['-b','-t','12','--python',join(rootDir,'scripts/render_braid.py'),'--',join(job.dir,requestName),job.dir], {cwd:rootDir, stdio:['ignore','pipe','pipe']});
+    let errorText = '';
+    const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('render_timeout')); }, 600000);
+    child.stdout.on('data', chunk => onText(String(chunk)));
+    child.stderr.on('data', chunk => { errorText = (errorText + chunk).slice(-4000); });
+    child.on('error', error => { clearTimeout(timer); reject(error); });
+    child.on('close', code => { clearTimeout(timer); code === 0 ? resolve() : reject(new Error('render_failed:'+errorText)); });
+  });
+}
 async function performRender(job, request) {
-  let child;
   try {
     await mkdir(job.dir, {recursive:true, mode:0o700});
     await writeFile(join(job.dir, 'request.json'), JSON.stringify(request));
-    await new Promise((resolve,reject) => {
-      child = spawn(blender, ['-b','-t','12','--python',join(rootDir,'scripts/render_braid.py'),'--',join(job.dir,'request.json'),job.dir], {cwd:rootDir, stdio:['ignore','pipe','pipe']});
-      let errorText = '';
-      const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('render_timeout')); }, 600000);
-      child.stdout.on('data', () => {});
-      child.stderr.on('data', chunk => { errorText = (errorText + chunk).slice(-4000); });
-      child.on('error', error => { clearTimeout(timer); reject(error); });
-      child.on('close', code => { clearTimeout(timer); code === 0 ? resolve() : reject(new Error('render_failed:'+errorText)); });
+    job.phase='scene';
+    await runBlender(job, 'request.json', text => {
+      // Blender prints "Fra:" once sampling starts and "Saved:" after each view.
+      if (text.includes('rope.png')) job.phase='close';
+      else if (job.phase==='scene' && text.includes('Fra:')) job.phase='rope';
     });
     job.report = JSON.parse(await readFile(join(job.dir,'report.json'),'utf8'));
     await access(join(job.dir,'rope.png')); await access(join(job.dir,'close.png'));
-    job.status='complete';
+    job.status='complete'; job.finished=Date.now();
+    renderAvgMs = Math.round(.5*renderAvgMs + .5*(job.finished-job.created));
   } catch(error) {
     job.status='failed'; job.error=error.message.startsWith('render_timeout') ? 'İşlem süre sınırını aştı.' : 'Görüntü oluşturulamadı.';
     await auditRuntime({type:'render', status:'error', error:error.message});
   } finally { activeRender=null; }
+}
+// Optional photo finish: white pass in Blender (CPU), then the GPU redraw queue.
+async function performPhoto(job) {
+  const photo = job.photo;
+  try {
+    photo.status='running'; photo.started=Date.now(); photo.phase='wait';
+    while (activeRender) await sleep(1500);
+    activeRender='photo:'+job.id;
+    try {
+      photo.phase='white';
+      await writeFile(join(job.dir,'request_white.json'), JSON.stringify({...job.request, whitePass:true}));
+      await runBlender(job, 'request_white.json');
+    } finally { activeRender=null; }
+    const whiteMs = Date.now()-photo.started;
+    photo.phase='gpu';
+    await new Promise((resolve,reject) => {
+      const child = spawn('python3', [photoScript, job.dir], {cwd:rootDir, stdio:'ignore', env:{...process.env, BRAID_GPU_WORK:gpuWorkRoot}});
+      // The script enforces its own wait/run budgets and stops its GPU children on SIGTERM;
+      // this outer limit only catches a script that hangs.
+      const timer = setTimeout(() => { child.kill('SIGTERM'); setTimeout(() => child.kill('SIGKILL'), 40000).unref(); reject(new Error('photo_timeout')); }, 160*60000);
+      child.on('error', error => { clearTimeout(timer); reject(error); });
+      child.on('exit', code => { clearTimeout(timer); code === 0 ? resolve() : reject(new Error('photo_failed:'+code)); });
+    });
+    await access(join(job.dir,'rope_photo.png')); await access(join(job.dir,'close_photo.png'));
+    photo.status='complete'; photo.finished=Date.now();
+    // Estimate from working time only; waiting for other GPU work is unpredictable and reported separately.
+    let activeMs = photo.finished-photo.started;
+    try {
+      const report = JSON.parse(await readFile(join(job.dir,'photo-report.json'),'utf8'));
+      activeMs = whiteMs + report.views.reduce((sum,view) => sum + view.seconds*1000 + 8000, 0);
+    } catch {}
+    photoAvgMs = Math.round(.5*photoAvgMs + .5*Math.min(activeMs, 20*60000));
+    await auditRuntime({type:'photo', status:'ok', durationMs:photo.finished-photo.started, files:['scripts/render_braid.py','scripts/photo_finish.py']});
+  } catch(error) {
+    let reason = '';
+    try { reason = JSON.parse(await readFile(join(job.dir,'photo-status.json'),'utf8')).error || ''; } catch {}
+    photo.status='failed';
+    photo.error = reason==='gpu_wait_timeout' || error.message.startsWith('photo_timeout')
+      ? 'Ekran kartı bir saatten uzun süre başka işlerle meşguldü. Daha sonra yeniden deneyin.'
+      : reason==='gpu_worker_missing' ? 'GPU görüntü servisi şu an çalışmıyor.'
+      : 'Gerçek görüntü oluşturulamadı. Yeniden deneyebilirsiniz.';
+    await auditRuntime({type:'photo', status:'error', error:error.message});
+  } finally { photoActive=null; pumpPhoto(); }
+}
+function pumpPhoto() {
+  if (photoActive) return;
+  const job = photoQueue.shift();
+  if (job) { photoActive=job; void performPhoto(job); }
+}
+const photoBusy = job => ['queued','running'].includes(job.photo?.status);
+async function photoView(job) {
+  const photo = job.photo;
+  if (!photo) return null;
+  const view = {status:photo.status, error:photo.error};
+  const activeLeft = () => photoActive ? Math.max(30000, photoAvgMs-(Date.now()-photoActive.photo.started)) : 0;
+  if (photo.status==='queued') {
+    view.position = photoQueue.indexOf(job)+1;
+    view.etaSeconds = Math.round((activeLeft() + view.position*photoAvgMs)/1000);
+  } else if (photo.status==='running') {
+    view.phase = photo.phase;
+    if (photo.phase==='gpu') {
+      try {
+        const live = JSON.parse(await readFile(join(job.dir,'photo-status.json'),'utf8'));
+        view.phase = live.view || live.phase;
+        view.gpuWaiting = live.phase==='gpu_wait';
+      } catch {}
+    }
+    view.elapsedSeconds = Math.round((Date.now()-photo.started)/1000);
+    view.etaSeconds = Math.round(activeLeft()/1000);
+  } else if (photo.status==='complete') {
+    view.image='/api/renders/'+job.id+'/rope_photo.png'; view.close='/api/renders/'+job.id+'/close_photo.png';
+  }
+  return view;
 }
 async function handleRender(req,res) {
   try {
@@ -275,28 +374,56 @@ async function handleRender(req,res) {
         payload.mode='rope';
         await access(blender);
         // Bound storage and memory; old results are temporary.
+        // Oldest first (Map keeps insertion order); never a job with photo work pending.
         for (const [id,old] of renderJobs) {
+          if (photoBusy(old)) continue;
           if (Date.now()-old.created>6*3600000 || renderJobs.size>=16) {
             await rm(old.dir,{recursive:true,force:true}); renderJobs.delete(id);
           }
+          if (renderJobs.size<16 && Date.now()-old.created<=6*3600000) break;
         }
-        const id=randomUUID(); const job={id,status:'rendering',created:Date.now(),recipe:payload,dir:join(renderDir,id)};
+        const id=randomUUID(); const request={recipe:payload,material:materialProfile};
+        const job={id,status:'rendering',created:Date.now(),recipe:payload,request,dir:join(renderDir,id)};
         renderJobs.set(id,job); activeRender=id;
-        void performRender(job,{recipe:payload,material:materialProfile});
-        return jsonResponse(res,202,{id,status:job.status,recipe:payload});
+        void performRender(job,request);
+        return jsonResponse(res,202,{id,status:job.status,recipe:payload,phase:'scene',etaSeconds:Math.round(renderAvgMs/1000)});
       } catch(error) {activeRender=null; throw error;}
     }
-    const match=url.pathname.match(/^\/api\/renders\/([a-f0-9-]{36})(?:\/(rope\.png|close\.png))?$/);
+    const match=url.pathname.match(/^\/api\/renders\/([a-f0-9-]{36})(?:\/(rope\.png|close\.png|rope_photo\.png|close_photo\.png|photo))?$/);
     const job=match && renderJobs.get(match[1]);
     if (!job) return jsonResponse(res,404,{error:'Çıktı bulunamadı; yeniden oluşturun.'});
+    if (match[2]==='photo') {
+      if (req.method!=='POST') return jsonResponse(res,405,{error:'method_not_allowed'});
+      if (job.status!=='complete') return jsonResponse(res,409,{error:'Önce gerçekçi çıktı tamamlanmalı.'});
+      if (!job.photo || job.photo.status==='failed') {
+        try { await access(photoOffSwitch); return jsonResponse(res,503,{error:'Gerçek görüntü geçici olarak kapalı.'}); } catch {}
+        try { await access(gpuRequestDir, fsConstants.W_OK); } catch { return jsonResponse(res,503,{error:'GPU görüntü servisi bu sunucuda kullanılamıyor.'}); }
+        if (photoQueue.length>=5) return jsonResponse(res,429,{error:'GPU sırası dolu. Birkaç dakika sonra yeniden deneyin.'});
+        const now=Date.now();
+        while (photoStarts.length && now-photoStarts[0]>24*3600000) photoStarts.shift();
+        if (photoStarts.length>=photoMaxPerDay) return jsonResponse(res,429,{error:'Günlük gerçek görüntü sınırına ulaşıldı. Yarın yeniden deneyin; Blender çıktısı kullanılabilir.'});
+        const lastHour=photoStarts.filter(at => now-at<3600000);
+        if (lastHour.length>=photoMaxPerHour) {
+          const waitMin=Math.ceil((3600000-(now-lastHour[0]))/60000);
+          return jsonResponse(res,429,{error:`Saatlik gerçek görüntü sınırına ulaşıldı. Yaklaşık ${waitMin} dakika sonra yeniden deneyin; Blender çıktısı kullanılabilir.`});
+        }
+        photoStarts.push(now);
+        job.photo={status:'queued',created:now};
+        photoQueue.push(job); pumpPhoto();
+      }
+      return jsonResponse(res,202,{id:job.id,photo:await photoView(job)});
+    }
     if(req.method!=='GET') return jsonResponse(res,405,{error:'method_not_allowed'});
     if(match[2]) {
-      if(job.status!=='complete') return jsonResponse(res,409,{error:'not_ready'});
+      const ready = match[2].includes('_photo') ? job.photo?.status==='complete' : job.status==='complete';
+      if(!ready) return jsonResponse(res,409,{error:'not_ready'});
       const data=await readFile(join(job.dir,match[2]));
       res.writeHead(200,{'content-type':'image/png','cache-control':'no-store'}); return res.end(data);
     }
+    const elapsed=Date.now()-job.created;
     return jsonResponse(res,200,{id:job.id,status:job.status,error:job.error,recipe:job.recipe,report:job.report,
-      ...(job.status==='complete'?{image:'/api/renders/'+job.id+'/rope.png',close:'/api/renders/'+job.id+'/close.png'}:{})});
+      ...(job.status==='rendering'?{phase:job.phase,elapsedSeconds:Math.round(elapsed/1000),etaSeconds:Math.round(Math.max(15000,renderAvgMs-elapsed)/1000)}:{}),
+      ...(job.status==='complete'?{image:'/api/renders/'+job.id+'/rope.png',close:'/api/renders/'+job.id+'/close.png',photo:await photoView(job)}:{})});
   } catch(error) {jsonResponse(res,error.statusCode||500,{error:error.statusCode?error.message:'Görüntü servisi kullanılamıyor.'});}
 }
 

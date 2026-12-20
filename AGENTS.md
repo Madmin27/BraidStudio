@@ -105,6 +105,53 @@ The single-engine restrictions below apply to this active production path.
 
 # BraidStudio Calisma Sozlesmesi
 
+## Etkin durum — 2026-11-25 istege bagli GPU "Gercek goruntu"
+
+- Kullanici (minn) FLUX.2 lif dokusunu begendi ve dugme istedi. Blender ciktisi
+  degismedi; tamamlanan ciktinin altinda istege bagli "Gercek goruntu olustur" var.
+- Yol: `POST /api/renders/:id/photo` -> `render_braid.py` beyaz gecis (`whitePass`,
+  tum tasiyicilar beyaz referans renkte) -> `scripts/photo_finish.py` (FLUX.2-klein,
+  `/opt/yerel-ai`, RX 480 Vulkan, `gpu-kilit.sh` ile gorsel-mcp kuyruguyla sirali,
+  sd-cli `yerelai` hesabiyla) -> cikti = AI(beyaz) x Blender renk orani.
+- Model renkleri hic gormez; renkli girdiyle yapilan iki denemede renkler tasiyici
+  degistirdi (kanit yok sayilmamali, renkli girdiye donme). Ikinci orgu motoru degildir.
+- Sira: ayni anda tek is, en cok 5 bekleyen; durum yanitinda sira ve tahmini sure.
+  Blender isi de asama (scene/rope/close) ve tahmini sure dondurur.
+- Hizli onizleme karti arayuzde gizlendi (`hidden`); kod ve PNG tuvali duruyor.
+- Lif dokusu temsilidir, olculmus degildir; arayuz bunu yazar. Kullanici kabulu yok.
+- Takim incelemesi (25 Kas, 4 gorus "revise") sonrasi sertlestirme ve minn karariyla
+  yetki ayrimi (root yok):
+  - Web servisi `braidstudio.service` artik `minn` ile calisir (NoNewPrivileges,
+    ProtectSystem=strict; yazabildigi yerler `.render-cache`, `audit/runtime-files.jsonl`,
+    `/var/lib/braidstudio` (HOME), `/var/lib/braidstudio-gpu/is`). Blender
+    `/opt/blender-4.0.2-linux-x64` (eski yolda sembolik bag), BLENDER_BIN birimde.
+    Onceki birim: `/etc/systemd/system/braidstudio.service.bak-20261125-root`.
+  - GPU adimi ayri: `braidstudio-gpu.path` -> `braidstudio-gpu.service` (`yerelai`),
+    kurulu kopya `/usr/local/lib/braidstudio/gpu_worker.py`. Kaynak
+    `scripts/gpu_worker.py`; DEGISTIRINCE `scripts/install-gpu-worker.sh` calistir.
+  - Iki servis yalniz kuyruk klasoruyle konusur: `/var/lib/braidstudio-gpu/is/<is>-<gorunum>/`
+    (minn yazar: ref.png + `hazir`), `.../cikti/...` (yerelai yazar: durum.json, out.png).
+    Istek klasorunu silmek hem "aldim" hem "iptal" demektir; web servisi acilista
+    kuyruktaki artiklari siler, isci de calisan isi durdurur.
+  - Isci: GPU bekleme 60 dk, calisma gorunum basi 10 dk; cocuk surec grubunu durdurur,
+    yalniz kendi kilidini siler; her gorunumden once 8 sn kilitsiz bekler (gorsel-mcp
+    onceligi); istemden komut satirina yalniz gorunum adi ve gorsel boyutu gecer.
+  - Genel sinir: saatte 6, gunde 30 is (PHOTO_MAX_PER_HOUR/DAY); IP siniri burada ise
+    yaramaz (modem SNAT). Kapatma anahtari: `touch .photo-kapali` (restart gerekmez).
+  - Tarayici: kisa baglanti kopmasina dayanir, sunucu mesgulse sirasini bekler, is
+    kimligini localStorage'da tutar ve sayfa yenilenince kaldigi yerden gosterir.
+  - Tuzaklar: `.render-cache` baglama noktasidir, klasoru silme (icini bosalt);
+    `audit/runtime-files.jsonl` minn sahipli olmali (git checkout root'a cevirirse
+    denetim kaydi sessizce durur); minn `sudo` grubunda ama servis sudo kullanamaz.
+  - YAPILMAYAN (kullanici karari): `gpu-kilit.sh` protokolu (atomik degil, flock yok)
+    ortak altyapi oldugu icin degistirilmedi; uc nokta girissiz.
+- Geri donus dali: `rollback/before-photo-finish-20261125` (`39c6d72`).
+- 3D onizlemede "cila" lekesi: `polyester_satin.lighting.softbox` 0.2 -> 0. Kanit:
+  softbox RectAreaLight (0, 2.8, 7) sabit konumda, 16 mm halatta yaricap 8 iken
+  eksenden 7.5 birimde, yani yuzeyin altinda; kapatinca leke kayboldu (donen halat
+  karsilastirmasi). Isik konumu capla olceklenmiyor; `polip_rope` (softbox 0.62,
+  konum 0/7/8) buyuk caplarda ayni riski tasir, dokunulmadi.
+
 ## Etkin durum — 2026-10-11 duz filament serit cikti (flat-tape-2)
 
 - Blender adaptoru `scripts/render_braid.py` yeniden yazildi: tasiyici yuzeyi

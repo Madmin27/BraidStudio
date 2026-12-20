@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>BraidStudio</title>
-    <link rel="stylesheet" href="/styles.css?v=20260827-material-library">
+    <link rel="stylesheet" href="/styles.css?v=20261125-photo">
   </head>
   <body>
     <main class="app-shell">
@@ -103,7 +103,7 @@
             </div>
           </div>
 
-          <div class="canvas-card">
+          <div class="canvas-card" hidden>
             <div class="viewer-head">
               <div>
                 <h2>Hızlı önizleme</h2>
@@ -114,10 +114,29 @@
             <canvas id="patternCanvas" width="1400" height="780"></canvas>
           </div>
           <section class="canvas-card render-card">
-            <div class="viewer-head"><h2>Gerçekçi polyester çıktısı</h2><button id="renderRealistic" type="button">Gerçekçi çıktı oluştur</button></div>
-            <p id="renderStatus" role="status">Seçili reçeteden hesaplanır. İşlem birkaç dakika sürebilir.</p>
+            <div class="viewer-head">
+              <h2>Halat çıktısı</h2>
+              <div class="render-actions">
+                <button id="renderRealistic" type="button">Blender çıktısı · ≈2 dk</button>
+                <button id="photoCreate" class="primary-action" type="button">Gerçek görüntü · GPU · ≈9 dk</button>
+              </div>
+            </div>
+            <p id="renderStatus" role="status">Blender çıktısı hesaplanmış görüntüdür. Gerçek görüntü, aynı çıktıyı ekran kartında fotoğraf dokusuyla yeniden işler; tek tıkla ikisini sırayla üretir.</p>
             <p id="renderRecipe"></p>
+            <ol id="renderSteps" class="render-steps" hidden></ol>
+            <div id="photoBox" class="photo-box" hidden>
+              <h3>Gerçek görüntü (GPU)</h3>
+              <p id="photoStatus" role="status"></p>
+              <ol id="photoSteps" class="render-steps" hidden></ol>
+              <div id="photoResult" hidden>
+                <a id="photoDownload" download="halat-gercek.png">Tam halatı indir</a> · <a id="photoClose" target="_blank" rel="noopener">Yakın planı aç</a>
+                <img id="photoCloseImage" alt="Yapay zekâ ile işlenmiş yakın plan halat görüntüsü">
+                <img id="photoImage" alt="Yapay zekâ ile işlenmiş tam halat görüntüsü">
+                <p>Yapay zekâ ile işlenmiştir. Örgü düzeni ve renk yerleşimi hesaplanan çıktıdan alınır; lif dokusu temsilidir, üretim numunesiyle karşılaştırın.</p>
+              </div>
+            </div>
             <div id="renderResult" hidden>
+              <h3>Blender çıktısı</h3>
               <a id="renderDownload" download="halat.png">Tam halatı indir</a> · <a id="renderClose" target="_blank" rel="noopener">Yakın planı aç</a>
               <img id="renderImage" alt="Seçili reçeteden oluşturulmuş polyester halat">
             </div>
@@ -150,6 +169,6 @@
       </div>
     </div>
 
-  <script type="module" src="/app.js?v=20260905-machine-polyester-audit"></script>
+  <script type="module" src="/app.js?v=20261125-photo2"></script>
   </body>
 </html>

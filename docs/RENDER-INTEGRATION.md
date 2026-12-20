@@ -101,3 +101,34 @@ Rollback: `f2c3a09`. Twelve geometry/profile tests passed. Production HTTPS
 normal/close/mobile evidence is under `proofs/preview-no-reflection/`.
 The initial offline no-reflection Blender experiment was stopped after the
 clarification and was never applied to the runtime profile. No Git push.
+
+## Optional GPU photo finish — 2026-11-25
+
+`POST /api/renders/:id/photo` on a completed job queues one photo finish (one at a
+time, at most five waiting). Steps: Blender white pass (`whitePass`, CPU, shares the
+single-render reservation) -> `scripts/photo_finish.py` redraws the white pass with
+FLUX.2-klein from `/opt/yerel-ai` under `araclar/gpu-kilit.sh` (through the GPU worker,
+user `yerelai`) -> output = AI(white) * Blender colour ratio in linear light. The model
+never receives carrier colours. Results: `rope_photo.png`, `close_photo.png`.
+`GET /api/renders/:id` reports `photo.status/phase/position/etaSeconds`; rendering
+jobs report `phase/elapsedSeconds/etaSeconds`. Estimates are moving averages and do
+not include waiting for other GPU work (video jobs can hold the card for long).
+Fibre texture is AI-generated and illustrative; geometry may deviate by a few pixels.
+External dependency: `/opt/yerel-ai` and the GPU worker units; spool not writable -> 503.
+
+### Hardening after team review and privilege split — 2026-11-25
+
+No part runs as root. The web service (`docs/braidstudio.service`) runs as `minn` with
+NoNewPrivileges and ProtectSystem=strict; Blender is `/opt/blender-4.0.2-linux-x64`
+(BLENDER_BIN). The GPU step is a separate unit pair (`docs/braidstudio-gpu.path`,
+`docs/braidstudio-gpu.service`, user `yerelai`) running `scripts/gpu_worker.py` from its
+installed copy `/usr/local/lib/braidstudio/`; install or update with
+`scripts/install-gpu-worker.sh`. The two sides share only the spool
+`/var/lib/braidstudio-gpu/{is,cikti}`: `scripts/photo_finish.py` writes a request
+(`ref.png`, then `hazir`), the worker answers with `durum.json` and `out.png`. Removing
+the request directory acknowledges or cancels; the web service clears leftovers at start.
+The worker owns the budgets (60 min waiting for the shared card, 10 min per view), stops
+its child process group and removes only a lock naming its own output path. Global caps
+6/hour and 30/day (`PHOTO_MAX_PER_HOUR`, `PHOTO_MAX_PER_DAY`); `touch .photo-kapali`
+disables the feature without restart. Not changed (owner decision): the shared
+`gpu-kilit.sh` protocol is still non-atomic, the endpoint is still unauthenticated.

@@ -9,3 +9,4 @@ debug-*.json
 paint-face-*.png
 
 .render-cache/
+.photo-kapali
